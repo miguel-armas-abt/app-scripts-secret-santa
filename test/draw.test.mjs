@@ -1,0 +1,18 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {mkdtempSync,writeFileSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {createRequire} from 'node:module';
+const dir=mkdtempSync(join(tmpdir(),'santa-'));
+execFileSync('tsc',['src/main/entrypoint/events/DrawHelper.ts','--target','ES2020','--module','commonjs','--outDir',dir,'--strict']);
+writeFileSync(join(dir,'package.json'),'{"type":"commonjs"}');
+const {draw}=createRequire(import.meta.url)(join(dir,'entrypoint/events/DrawHelper.js'));
+const p=(id,excludes=[])=>({id,excludes});
+test('two participants exchange gifts',()=>assert.deepEqual(draw([p('a'),p('b')]),{a:'b',b:'a'}));
+test('self assignment and duplicates never occur',()=>{for(let k=0;k<200;k++){const members=Array.from({length:30},(_,i)=>p(String(i)));const result=draw(members);assert.equal(new Set(Object.values(result)).size,30);for(const m of members)assert.notEqual(result[m.id],m.id)}});
+test('directional exclusions are respected',()=>{for(let k=0;k<100;k++){const members=[p('a',['b']),p('b',['c']),p('c'),p('d',['a'])];const result=draw(members);assert.ok(result);for(const m of members){assert.notEqual(result[m.id],m.id);assert.ok(!m.excludes.includes(result[m.id]))}assert.equal(new Set(Object.values(result)).size,4)}});
+test('impossible constraints return null',()=>assert.equal(draw([p('a',['b']),p('b')]),null));
+test('detects a Hall constraint even when each participant has a choice',()=>{const result=draw([p('a',['c']),p('b',['c']),p('c')]);assert.equal(result,null)});
+process.on('exit',()=>rmSync(dir,{recursive:true,force:true}));

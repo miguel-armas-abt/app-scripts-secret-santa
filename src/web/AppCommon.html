@@ -1,0 +1,176 @@
+<script>
+let params={},room='',eventId='',adminKey='',guestState=null,tab='home',busy=false,timer=null;
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const avatars=['🎅','🤶','🦌','⛄','🧝','🐧','🎄','🧸','🦊','🐻','🍪','🌟'];
+const statusLabels={OPEN:'Inscripciones abiertas',DRAWN:'¡Sorteo listo!',COMPLETED:'Celebrado'};
+function call(action,p={}){return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||'No pudimos conectar.'))).rpc(action,p));}
+function notify(text,error=false){if(error){showError(text);return;}$('notice').innerHTML='<div class="notice '+(error?'error':'')+'">'+esc(text)+'</div>';}
+function modal(html,kind=''){
+  const dialog=$('modal');
+  dialog.dataset.kind=kind;
+  $('closeModal').textContent=kind==='agendaDetail'?'×':kind==='registrationSuccess'?'Aceptar':'Cerrar';
+  $('closeModal').setAttribute('aria-label',kind==='agendaDetail'?'Cerrar detalle':$('closeModal').textContent);
+  $('modalContent').innerHTML=html;
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+  if(kind==='registrationSuccess')$('registrationSuccessTitle').focus();
+}
+$('closeModal').onclick=()=>{if(!busy||$('modal').dataset.kind!=='registration')$('modal').close();};
+const mainDialog=$('modal');
+function outsideDialog(e){
+  const rect=mainDialog.getBoundingClientRect();
+  return e.target===mainDialog&&(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom);
+}
+let backdropPress=false;
+mainDialog.addEventListener('pointerdown',e=>{backdropPress=outsideDialog(e);});
+mainDialog.addEventListener('pointercancel',()=>{backdropPress=false;});
+mainDialog.addEventListener('click',e=>{
+  if(backdropPress&&outsideDialog(e)&&['registration','agendaDetail'].includes(mainDialog.dataset.kind)&&!busy)mainDialog.close();
+  backdropPress=false;
+});
+mainDialog.addEventListener('cancel',e=>{
+  if(busy&&mainDialog.dataset.kind==='registration')e.preventDefault();
+});
+mainDialog.addEventListener('close',()=>{
+  backdropPress=false;
+  if(!mainDialog.open&&['registration','registrationSuccess','agendaDetail','detectiveBoard','detectiveExport'].includes(mainDialog.dataset.kind)){
+    $('modalContent').replaceChildren();
+    delete mainDialog.dataset.kind;
+  }
+});
+let invalidField=null;
+function showError(message,field=null){
+  const dialog=$('errorModal');
+  if(dialog.open)return;
+  invalidField=field;
+  $('notice').textContent='';
+  $('errorMessage').textContent=message||'No pudimos completar la operación. Inténtalo nuevamente.';
+  dialog.showModal();
+}
+$('closeErrorModal').onclick=()=>$('errorModal').close();
+$('errorModal').addEventListener('close',()=>{
+  const field=invalidField;
+  invalidField=null;
+  if(field?.isConnected)field.focus();
+});
+document.addEventListener('input',e=>{
+  const field=e.target;
+  if(!field.matches('input[name="pin"]'))return;
+  field.value=field.value.replace(/[^0-9]/g,'').slice(0,3);
+});
+document.addEventListener('invalid',e=>{
+  e.preventDefault();
+  const field=e.target;
+  if($('errorModal').open)return;
+  if(field.matches('input[name="pin"]')){
+    showError('Tu código secreto debe estar formado por tres dígitos',field);
+    return;
+  }
+  const label=field.labels?.[0];
+  const name=label?.childNodes[0]?.textContent.trim()||'Campo requerido';
+  showError(name+': '+field.validationMessage,field);
+},true);
+async function task(fn){
+  if(busy)return;
+  busy=true;
+  const buttons=[...document.querySelectorAll('button')].filter(b=>!b.disabled&&!b.closest('#errorModal'));
+  buttons.forEach(b=>b.disabled=true);
+  const indicator=document.createElement('div');indicator.className='taskLoader';indicator.setAttribute('role','status');indicator.setAttribute('aria-label','Procesando');indicator.innerHTML='<span class="photoSpinner" aria-hidden="true"></span>';
+  const host=$('modal').open?$('modal'):document.body;host.append(indicator);
+  try{await fn()}
+  catch(e){showError(e.message)}
+  finally{indicator.remove();busy=false;buttons.forEach(b=>b.disabled=false)}
+}
+function dateLabel(d){return new Intl.DateTimeFormat('es-PE',{dateStyle:'long',timeStyle:'short',timeZone:'America/Lima'}).format(new Date(d));}
+function people(p,all=false){
+  const visible=all?p:p.slice(0,8);
+  return '<div class="avatars peopleGrid'+(all?' peopleGridAll':'')+'">'+visible.map(x=>'<div class="person"><span class="avatar" aria-hidden="true">'+esc(x.avatar)+'</span>'+esc(x.name)+'</div>').join('')+'</div>'+(!all&&p.length>8?'<button id="allPeople" type="button" class="secondary peopleMore" aria-haspopup="dialog"><span aria-hidden="true">···</span> Ver todos ('+p.length+')</button>':'');
+}
+function peopleModal(p){
+  modal('<div class="peopleModal"><h2>La pandilla navideña</h2><p class="muted">'+p.length+' inscritos · ¡Qué alegría celebrar juntos!</p>'+people(p,true)+'</div>');
+}
+function agendaEntries(e){return [...e.agenda,...(e.detective?.enabled?[{time:e.detective.time,description:'🔎 El mejor detective',detail:e.detective.detail}]:[])].sort((a,b)=>a.time.localeCompare(b.time));}
+function agenda(e){const entries=agendaEntries(e);return entries.length?'<div class="card"><h2>El gran día</h2><div class="timeline agendaTimeline">'+entries.map((a,i)=>'<div class="agendaEntry"><b>'+esc(a.time)+'</b><span>'+esc(a.description)+'</span>'+(a.detail?.trim()?'<button type="button" class="agendaInfo secondary" data-agenda-info="'+i+'" aria-label="Más información: '+esc(a.description)+'">i</button>':'')+'</div>').join('')+'</div></div>':'';}
+function bindAgenda(e){const entries=agendaEntries(e);document.querySelectorAll('[data-agenda-info]').forEach(b=>b.onclick=()=>{const a=entries[Number(b.dataset.agendaInfo)];if(a?.detail?.trim())modal('<h2 id="agendaDetailTitle">'+esc(a.description)+'</h2><p class="agendaDetailText">'+esc(a.detail)+'</p>','agendaDetail');});}
+async function openDetectiveBoard(e){
+  const requestBase={room:selectedRoom,event:e.id};
+  const data=await adminCall('detectiveBoard',requestBase);
+  const kinds={photo:'Foto',clue:'Pista',story:'Anécdota'};
+  modal('<div class="detectivePanel"><span class="eyebrow">El mejor detective</span><h2>Pizarrón de pistas</h2><p class="muted">Los hilos son decorativos. Busca el nombre detrás de cada indicio y escribe el nombre de tu sospechoso en una nota de tu color y pégala junto al indicio en el tablero físico.</p><div class="detectiveLegend">'+data.people.map(x=>'<span class="detectiveNote" style="--note:'+esc(x.color)+'"><b>'+esc(x.label)+'</b> '+esc(x.name)+'</span>').join('')+'</div><div class="detectiveBoard"><svg class="detectiveThreads" aria-hidden="true"></svg>'+data.cards.map((c,i)=>'<article class="detectiveEvidence" style="--tilt:'+([-2,1.5,-.8,2][i%4])+'deg"><span class="evidencePin" aria-hidden="true"></span><small>'+esc(kinds[c.kind])+' · '+c.number+'</small>'+(c.kind==='photo'?'<div class="detectivePhoto" data-card="'+esc(c.id)+'"><span class="photoSpinner" role="status" aria-label="Cargando fotografía"></span></div>':'<p>'+esc(c.text)+'</p>')+'</article>').join('')+'</div>'+('<details class="detectiveSolutions"><summary>Soluciones (solo organizador; no abrir al proyectar)</summary>'+data.cards.map(c=>'<p>'+c.number+' · '+esc(c.owner)+'</p>').join('')+'</details>')+'</div>','detectiveBoard');
+  const board=document.querySelector('.detectiveBoard'),svg=board.querySelector('svg');
+  const drawThreads=()=>{const bounds=svg.getBoundingClientRect(),pins=[...board.querySelectorAll('.evidencePin')].map(pin=>{const r=pin.getBoundingClientRect();return [r.left+r.width/2-bounds.left,r.top+r.height/2-bounds.top]});svg.replaceChildren();pins.slice(1).forEach((point,i)=>{const line=document.createElementNS('http://www.w3.org/2000/svg','line');const from=pins[Math.max(0,i-1)];for(const [k,v] of Object.entries({x1:from[0],y1:from[1],x2:point[0],y2:point[1]}))line.setAttribute(k,v);svg.append(line)});};
+  const observer=new ResizeObserver(drawThreads);observer.observe(board);board.querySelectorAll('.detectiveEvidence').forEach(x=>observer.observe(x));$('modal').addEventListener('close',()=>observer.disconnect(),{once:true});drawThreads();
+  document.querySelectorAll('.detectivePhoto').forEach(async box=>{try{const request={...requestBase,card:box.dataset.card};const src=await enqueuePhoto(()=>box.isConnected?adminCall('detectivePhoto',request):null);if(!box.isConnected)return;const img=new Image();img.alt='Foto de infancia sin identificar';img.onload=()=>{if(box.isConnected)box.replaceChildren(img)};img.onerror=()=>{box.textContent='No pudimos cargar la foto.'};img.src=src;}catch{box.textContent='No pudimos cargar la foto.'}});
+}
+
+// Print only numbered evidence, never the owner, solutions, PIN or gift preferences.
+function detectivePrintCards(cards){
+  const kinds={photo:'Foto de infancia',clue:'Pista',story:'Anécdota'};
+  const rows=[];let pair=[];
+  const flush=()=>{if(pair.length){rows.push('<div class="evidencePrintRow">'+pair.join('')+'</div>');pair=[];}};
+  for(const c of cards){
+    const photo=c.kind==='photo',wide=!photo&&c.text.length>450;
+    const card='<article class="evidencePrintCard'+(wide?' evidencePrintWide':'')+'"><div class="evidencePrintHeader"><span>EL MEJOR DETECTIVE</span><b>'+esc(String(c.number).padStart(2,'0'))+'</b></div><h3>'+esc(kinds[c.kind])+'</h3>'+(photo?'<img alt="Foto de infancia sin identificar" src="'+esc(c.src)+'">':'<p>'+esc(c.text.replace(/\s+/g,' '))+'</p>')+'<div class="evidencePrintFooter">✦ &nbsp; Entre nosotros &nbsp; ✦</div></article>';
+    if(wide){flush();rows.push('<div class="evidencePrintRow">'+card+'</div>');}else{pair.push(card);if(pair.length===2)flush();}
+  }
+  flush();return rows.join('');
+}
+async function openDetectiveExport(e){
+  const request={room:selectedRoom,event:e.id};
+  const data=await adminCall('detectiveBoard',request);
+  const cards=await Promise.all(data.cards.map(async c=>{
+    const item={number:c.number,kind:c.kind,text:c.text};
+    if(c.kind==='photo'){
+      item.src=await enqueuePhoto(()=>adminCall('detectivePhoto',{...request,card:c.id}));
+      if(!/^data:image\/(jpeg|png|webp);base64,/i.test(item.src))throw new Error('No se pudo preparar una fotografía. Inténtalo nuevamente.');
+      const img=new Image();img.src=item.src;await img.decode();
+    }
+    return item;
+  }));
+  const html=detectivePrintCards(cards);
+  modal('<h2>Tarjetas para el mural</h2><p class="muted">'+cards.length+' indicios · A4 · Recorta por el borde punteado.</p><button id="printDetective" type="button">Guardar como PDF / imprimir</button><div class="evidencePrintPreview">'+html+'</div>','detectiveExport');
+  bind('printDetective',()=>{
+    const root=document.createElement('section');root.id='detectivePrintRoot';root.innerHTML=html;
+    document.body.append(root);document.body.classList.add('printingDetective');
+    try{window.print();}finally{root.remove();document.body.classList.remove('printingDetective');}
+  });
+}
+
+function bind(id,fn){const el=$(id);if(el)el.onclick=fn;}
+function photoTile(id,i,event){
+  const accents=['🎁','✨','💌','⭐','🎄','❄️'];
+  return '<div class="photoTile photoMood'+(i%6)+'" aria-busy="true"><span class="photoTape left" aria-hidden="true"></span><span class="photoTape right" aria-hidden="true"></span><span class="photoAccent" aria-hidden="true">'+accents[i%accents.length]+'</span><img hidden alt="Recuerdo '+(i+1)+'" data-photo="'+esc(id)+'" data-event="'+esc(event)+'"><div class="photoFeedback" role="status"><span class="photoSpinner" role="status" aria-label="Cargando fotografía"></span></div></div>';
+}
+// Shared queue for album and detective photos, across navigation and modal changes.
+const photoQueue=[];
+let activePhotoRequests=0;
+function enqueuePhoto(job){return new Promise((resolve,reject)=>{photoQueue.push({job,resolve,reject});drainPhotoQueue();});}
+function drainPhotoQueue(){
+  while(activePhotoRequests<2&&photoQueue.length){
+    const {job,resolve,reject}=photoQueue.shift();activePhotoRequests++;
+    Promise.resolve().then(job).then(resolve,reject).finally(()=>{activePhotoRequests--;drainPhotoQueue();});
+  }
+}
+function loadPhotoTiles(fetchPhoto){
+  document.querySelectorAll('.photoTile img[data-photo]').forEach(async img=>{
+    const tile=img.closest('.photoTile'),feedback=tile.querySelector('.photoFeedback');
+    const fail=()=>{
+      if(!tile.isConnected)return;
+      img.hidden=true;tile.setAttribute('aria-busy','false');
+      feedback.textContent='No se pudo cargar la foto.';feedback.hidden=false;
+    };
+    try{
+      const data=await enqueuePhoto(()=>tile.isConnected?fetchPhoto(img):null);
+      if(!tile.isConnected)return;
+      if(!data){fail();return;}
+      img.addEventListener('load',()=>{
+        if(!tile.isConnected)return;
+        img.hidden=false;feedback.hidden=true;tile.setAttribute('aria-busy','false');
+      },{once:true});
+      img.addEventListener('error',fail,{once:true});
+      img.src=data;
+    }catch{fail()}
+  });
+}
+async function compressPhoto(file){const url=URL.createObjectURL(file);try{const img=new Image();img.src=url;await img.decode();const factor=Math.min(1,1200/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.width*factor));c.height=Math.max(1,Math.round(img.height*factor));c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.82)}finally{URL.revokeObjectURL(url)}}
+</script>
