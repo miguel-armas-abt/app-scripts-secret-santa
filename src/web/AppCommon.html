@@ -1,0 +1,116 @@
+<script>
+let params={},room='',eventId='',adminKey='',guestState=null,tab='home',busy=false,timer=null;
+const $=id=>document.getElementById(id), esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const avatars=['🎅','🤶','🦌','⛄','🧝','🐧','🎄','🧸','🦊','🐻','🍪','🌟'];
+const statusLabels={DRAFT:'Preparando',OPEN:'Inscripciones abiertas',LOCKED:'Inscripciones cerradas',DRAWN:'¡Sorteo listo!',COMPLETED:'Celebrado'};
+const questions=[['¿Qué te gustaría encontrar al abrir tu regalo?','Da tres ideas que te harían decir «¡Esto sí lo voy a usar!». Cuéntanos el estilo o para qué lo usarías.','Una prensa francesa pequeña para dos tazas; una maceta de cerámica terracota para mi albahaca; una lonchera térmica compacta.'],['¿Hay algo que prefieras no incluir en el regalo?','Cuéntanos qué tienes de sobra, qué no usas o qué ingrediente debes evitar.','Tazas, polos que prefiero probarme o alimentos con maní.'],['¿Qué te entusiasma últimamente?','Algo que disfrutas, un pasatiempo o algo que quieres probar. Una o dos frases bastan.','Cocinar el arroz con leche de mi abuela, escuchar cumbia o armar rompecabezas.'],['¿Qué colores y/o estilos te representan?','Dinos qué tonos, estampados o estilos te gustan.','Colores vivos en detalles pequeños o rayas verdes y azules.']];
+function call(action,p={}){return new Promise((resolve,reject)=>google.script.run.withSuccessHandler(resolve).withFailureHandler(e=>reject(new Error(e.message||'No pudimos conectar.'))).rpc(action,p));}
+function notify(text,error=false){if(error){showError(text);return;}$('notice').innerHTML='<div class="notice '+(error?'error':'')+'">'+esc(text)+'</div>';}
+function modal(html,kind=''){
+  const dialog=$('modal');
+  dialog.dataset.kind=kind;
+  $('closeModal').textContent=kind==='registrationSuccess'?'¡Listo, lo guardaré!':'Cerrar';
+  $('modalContent').innerHTML=html;
+  if(!dialog.open)dialog.showModal();
+  dialog.scrollTop=0;
+  if(kind==='registrationSuccess')$('registrationSuccessTitle').focus();
+}
+$('closeModal').onclick=()=>{if(!busy||$('modal').dataset.kind!=='registration')$('modal').close();};
+const mainDialog=$('modal');
+function outsideDialog(e){
+  const rect=mainDialog.getBoundingClientRect();
+  return e.target===mainDialog&&(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom);
+}
+let backdropPress=false;
+mainDialog.addEventListener('pointerdown',e=>{backdropPress=outsideDialog(e);});
+mainDialog.addEventListener('pointercancel',()=>{backdropPress=false;});
+mainDialog.addEventListener('click',e=>{
+  if(backdropPress&&outsideDialog(e)&&mainDialog.dataset.kind==='registration'&&!busy)mainDialog.close();
+  backdropPress=false;
+});
+mainDialog.addEventListener('cancel',e=>{
+  if(busy&&mainDialog.dataset.kind==='registration')e.preventDefault();
+});
+mainDialog.addEventListener('close',()=>{
+  backdropPress=false;
+  if(!mainDialog.open&&['registration','registrationSuccess'].includes(mainDialog.dataset.kind)){
+    $('modalContent').replaceChildren();
+    delete mainDialog.dataset.kind;
+  }
+});
+let invalidField=null;
+function showError(message,field=null){
+  const dialog=$('errorModal');
+  if(dialog.open)return;
+  invalidField=field;
+  $('notice').textContent='';
+  $('errorMessage').textContent=message||'No pudimos completar la operación. Inténtalo nuevamente.';
+  dialog.showModal();
+}
+$('closeErrorModal').onclick=()=>$('errorModal').close();
+$('errorModal').addEventListener('close',()=>{
+  const field=invalidField;
+  invalidField=null;
+  if(field?.isConnected)field.focus();
+});
+document.addEventListener('input',e=>{
+  const field=e.target;
+  if(!field.matches('input[name="pin"]'))return;
+  field.value=field.value.replace(/[^0-9]/g,'').slice(0,3);
+});
+document.addEventListener('invalid',e=>{
+  e.preventDefault();
+  const field=e.target;
+  if($('errorModal').open)return;
+  if(field.matches('input[name="pin"]')){
+    showError('Tu código secreto debe estar formado por tres dígitos',field);
+    return;
+  }
+  const label=field.labels?.[0];
+  const name=label?.childNodes[0]?.textContent.trim()||'Campo requerido';
+  showError(name+': '+field.validationMessage,field);
+},true);
+async function task(fn){
+  if(busy)return;
+  busy=true;
+  const buttons=[...document.querySelectorAll('button')].filter(b=>!b.disabled&&!b.closest('#errorModal'));
+  buttons.forEach(b=>b.disabled=true);
+  try{await fn()}
+  catch(e){showError(e.message)}
+  finally{busy=false;buttons.forEach(b=>b.disabled=false)}
+}
+function dateLabel(d){return new Intl.DateTimeFormat('es-PE',{dateStyle:'long',timeStyle:'short',timeZone:'America/Lima'}).format(new Date(d));}
+function people(p,all=false){
+  const visible=all?p:p.slice(0,8);
+  return '<div class="avatars peopleGrid'+(all?' peopleGridAll':'')+'">'+visible.map(x=>'<div class="person"><span class="avatar" aria-hidden="true">'+esc(x.avatar)+'</span>'+esc(x.name)+'</div>').join('')+'</div>'+(!all&&p.length>8?'<button id="allPeople" type="button" class="secondary peopleMore" aria-haspopup="dialog"><span aria-hidden="true">···</span> Ver todos ('+p.length+')</button>':'');
+}
+function peopleModal(p){
+  modal('<div class="peopleModal"><h2>La pandilla navideña</h2><p class="muted">'+p.length+' inscritos · ¡Qué alegría celebrar juntos!</p>'+people(p,true)+'</div>');
+}
+function agenda(e){return e.agenda.length?'<div class="card"><h2>El gran día</h2><div class="timeline">'+e.agenda.map(a=>'<p><b>'+esc(a.time)+'</b> · '+esc(a.description)+'</p>').join('')+'</div></div>':'';}
+function bind(id,fn){const el=$(id);if(el)el.onclick=fn;}
+function photoTile(id,i,event){
+  return '<div class="photoTile" aria-busy="true"><img hidden alt="Recuerdo '+(i+1)+'" data-photo="'+esc(id)+'" data-event="'+esc(event)+'"><div class="photoFeedback" role="status"><span class="photoSpinner" aria-hidden="true"></span><span>Cargando foto…</span></div></div>';
+}
+function loadPhotoTiles(fetchPhoto){
+  document.querySelectorAll('.photoTile img[data-photo]').forEach(async img=>{
+    const tile=img.closest('.photoTile'),feedback=tile.querySelector('.photoFeedback');
+    const fail=()=>{
+      if(!tile.isConnected)return;
+      img.hidden=true;tile.setAttribute('aria-busy','false');
+      feedback.textContent='No se pudo cargar la foto.';feedback.hidden=false;
+    };
+    try{
+      const data=await fetchPhoto(img);
+      if(!tile.isConnected)return;
+      if(!data){fail();return;}
+      img.addEventListener('load',()=>{
+        if(!tile.isConnected)return;
+        img.hidden=false;feedback.hidden=true;tile.setAttribute('aria-busy','false');
+      },{once:true});
+      img.addEventListener('error',fail,{once:true});
+      img.src=data;
+    }catch{fail()}
+  });
+}
+</script>

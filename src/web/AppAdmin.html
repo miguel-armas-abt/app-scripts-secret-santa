@@ -1,0 +1,90 @@
+<script>
+let adminData=null,selectedRoom='',selectedEvent='',adminView='rooms',adminSection='overview';
+function startAdmin(){adminKey=params.key||'';$('brand').textContent='✦  Taller de Navidad';$('bell').hidden=true;document.body.classList.add('adminMode');task(refreshAdmin)}
+const adminCall=(action,p={})=>call('admin.'+action,{key:adminKey,room:selectedRoom,event:selectedEvent,...p});
+async function refreshAdmin(){adminData=await adminCall('list');renderAdmin()}
+function navigateAdmin(view,section='overview'){if(busy)return;adminView=view;adminSection=section;$('notice').textContent='';renderAdmin();window.scrollTo(0,0);$('adminHeading')?.focus({preventScroll:true})}
+function adminConfirm(title,message,label,run,danger=false){
+  modal('<h2>'+esc(title)+'</h2><p>'+esc(message)+'</p><div class="actions confirmActions"><button id="confirmAdmin" class="'+(danger?'deleteFinal':'')+'">'+esc(label)+'</button></div>');
+  $('closeModal').textContent='Cancelar';$('closeModal').focus();
+  bind('confirmAdmin',()=>{$('modal').close();run()});
+}
+$('modal').addEventListener('close',()=>{$('closeModal').textContent='Cerrar'});
+function eventEditor(e){
+  const date=e?new Date(Date.parse(e.date)-5*3600000).toISOString().slice(0,16):'';
+  modal('<h2>'+(e?'Editar evento':'Nuevo evento')+'</h2><form id="eventForm" class="stack"><label>Nombre<input name="title" value="'+esc(e?.title||'Nuestro amigo secreto 2026')+'" required maxlength="100"></label><label>Fecha y hora (Perú)<input name="date" type="datetime-local" required value="'+esc(date)+'"></label><button>Guardar evento</button></form>');
+  $('eventForm').onsubmit=ev=>{ev.preventDefault();const f=new FormData(ev.target);task(async()=>{const result=await adminCall(e?'updateEvent':'createEvent',{title:f.get('title'),date:f.get('date')+':00-05:00'});if(!e)selectedEvent=result.id;$('modal').close();adminView='detail';adminSection='overview';await refreshAdmin();notify('Evento guardado.')})};
+}
+function renderAdmin(){
+  const r=adminData.rooms.find(x=>x.id===selectedRoom),e=r?.events.find(x=>x.id===selectedEvent);
+  if(!r)adminView='rooms';else if(adminView==='detail'&&!e)adminView='events';
+  const heading=adminView==='rooms'?'Tus salas':adminView==='events'?r.name:e.title;
+  const crumbs='<div class="adminCrumbs"><button class="secondary" id="backRooms">Salas</button>'+(adminView==='rooms'?'':'<span> / </span><button class="secondary" id="backEvents">'+esc(r.name)+'</button>')+(adminView==='detail'?'<span> / Evento</span>':'')+'</div>';
+  let html=crumbs+'<div class="adminHeader"><div><span class="eyebrow">Taller de Navidad</span><h1 id="adminHeading" tabindex="-1">'+esc(heading)+'</h1></div>'+(adminView==='rooms'?'<button id="newRoom">+ Nueva sala</button>':adminView==='events'?'<button id="newEvent">+ Nuevo evento</button>':'')+'</div>';
+  if(adminView==='rooms'){
+    html+='<p class="muted">Elige un grupo para organizar sus celebraciones.</p><div class="adminGrid">'+adminData.rooms.map(x=>'<article class="card adminTile"><h2>'+esc(x.name)+'</h2><p class="muted">'+x.events.length+' eventos · '+x.events.filter(y=>y.enabled).length+' visibles</p><button data-room="'+esc(x.id)+'">Ver eventos</button></article>').join('')+'</div>';
+    if(!adminData.rooms.length)html+='<div class="card">Crea tu primera sala para empezar.</div>';
+  }else if(adminView==='events'){
+    html+='<div class="card adminShare"><div><h2>Enlace de invitados</h2><p class="link" id="guestLink">'+esc(adminData.baseUrl+'?room='+r.id)+'</p></div><button class="secondary" id="copy">Copiar enlace</button></div><div class="row spread"><h2>Celebraciones · '+r.events.length+'</h2><label>Estado<select id="eventFilter"><option value="">Todos</option>'+Object.entries(statusLabels).map(([k,v])=>'<option value="'+k+'">'+esc(v)+'</option>').join('')+'</select></label></div><div class="adminGrid">'+[...r.events].sort((a,b)=>b.date.localeCompare(a.date)).map(x=>'<article class="card adminTile" data-status="'+x.status+'"><span class="tag">'+esc(statusLabels[x.status])+'</span><h2>'+esc(x.title)+'</h2><p class="muted">'+esc(dateLabel(x.date))+'</p><p>'+x.participants.length+' participantes · '+x.photos.length+' fotos · '+(x.enabled?'Visible':'Oculto')+'</p><button data-event="'+esc(x.id)+'">Gestionar evento</button></article>').join('')+'</div><p id="emptyEvents" '+(r.events.length?'hidden':'')+'>No hay eventos en esta vista.</p><div class="card adminDanger"><h2>Eliminar sala</h2><p>Elimina la sala y todas sus celebraciones. Su enlace dejará de funcionar.</p><button class="secondary" id="deleteRoom">Eliminar sala…</button></div>';
+  }else{
+    html+='<p class="muted">'+esc(dateLabel(e.date))+' · '+(e.enabled?'Visible':'Oculto')+'</p><div class="adminTabs" aria-label="Secciones del evento">'+[['overview','Resumen'],['people','Participantes ('+e.participants.length+')'],['agenda','Agenda'],['rules','Trato secreto'],['photos','Recuerdos ('+e.photos.length+')']].map(([k,v])=>'<button data-section="'+k+'" aria-pressed="'+(adminSection===k)+'" class="'+(adminSection===k?'':'secondary')+'">'+v+'</button>').join('')+'</div>';
+    if(adminSection==='overview')html+='<div class="card"><span class="tag">'+esc(statusLabels[e.status])+'</span><h2>Estado y próximos pasos</h2><div class="actions">'+actionButtons(e)+'</div></div><div class="card"><h2>Configuración</h2><p class="muted">Nombre y fecha del encuentro.</p>'+(e.status!=='COMPLETED'?'<button class="secondary" id="editEvent">Editar evento</button>':'<p>Este evento ya concluyó.</p>')+'</div><div class="card adminDanger"><h2>Eliminar evento</h2><p>Elimina esta celebración y todos sus datos asociados.</p><button class="secondary" id="deleteEvent">Eliminar evento…</button></div>';
+    else if(adminSection==='rules')html+=adminRules(e);
+    else {
+      const details=document.createElement('div');details.innerHTML=adminDetail(e);const cards=details.querySelectorAll('.card');
+      html+=adminSection==='people'?cards[0].outerHTML:adminSection==='agenda'?cards[1].outerHTML:(cards[2]?.outerHTML||'<div class="card"><h2>Recuerdos</h2><p class="muted">'+(e.status==='COMPLETED'?'El álbum está cerrado.':'Podrás subir fotos desde la apertura de inscripciones.')+'</p></div>');
+      if(adminSection==='photos'&&e.photos.length)html+='<div class="card"><h2>Fotos guardadas</h2><div class="photoGrid" id="adminPhotos">'+e.photos.map((id,i)=>photoTile(id,i,e.id)).join('')+'</div></div>';
+    }
+  }
+  $('app').innerHTML=html;
+  bind('backRooms',()=>navigateAdmin('rooms'));bind('backEvents',()=>navigateAdmin('events'));
+  document.querySelectorAll('[data-room]').forEach(b=>b.onclick=()=>{if(busy)return;selectedRoom=b.dataset.room;selectedEvent='';navigateAdmin('events')});
+  document.querySelectorAll('[data-event]').forEach(b=>b.onclick=()=>{if(busy)return;selectedEvent=b.dataset.event;navigateAdmin('detail')});
+  document.querySelectorAll('[data-section]').forEach(b=>b.onclick=()=>navigateAdmin('detail',b.dataset.section));
+  bind('newRoom',()=>{modal('<h2>Nueva sala</h2><form id="roomForm" class="stack"><label>Nombre<input name="name" required maxlength="80" placeholder="Familia, amigos, equipo…"></label><button>Crear sala</button></form>');$('roomForm').onsubmit=ev=>{ev.preventDefault();const f=new FormData(ev.target);task(async()=>{const room=await adminCall('createRoom',{name:f.get('name')});selectedRoom=room.id;selectedEvent='';adminView='events';$('modal').close();await refreshAdmin()})}});
+  bind('newEvent',()=>eventEditor());bind('editEvent',()=>eventEditor(e));
+  bind('copy',async()=>{try{await navigator.clipboard.writeText($('guestLink').textContent);notify('Enlace copiado.')}catch{modal('<h2>Comparte este enlace</h2><p class="link">'+esc($('guestLink').textContent)+'</p>')}});
+  if($('eventFilter'))$('eventFilter').onchange=ev=>{let count=0;document.querySelectorAll('[data-status]').forEach(c=>{c.hidden=!!ev.target.value&&c.dataset.status!==ev.target.value;if(!c.hidden)count++});$('emptyEvents').hidden=count>0};
+  bind('deleteRoom',()=>{const participants=r.events.reduce((n,x)=>n+x.participants.length,0),photos=r.events.reduce((n,x)=>n+x.photos.length,0);adminConfirm('¿Eliminar «'+r.name+'»?','Se eliminarán '+r.events.length+' eventos, '+participants+' inscripciones, sus preferencias, exclusiones, sorteos, agendas y '+photos+' fotos. El enlace de invitados dejará de funcionar. No podrás deshacerlo desde la aplicación.','Eliminar sala',()=>task(async()=>{await adminCall('deleteRoom',{room:r.id,confirm:true});selectedRoom='';selectedEvent='';adminView='rooms';adminSection='overview';await refreshAdmin();notify('Sala eliminada.')}),true)});
+  if(adminView!=='detail')return;
+  bind('deleteEvent',()=>adminConfirm('¿Eliminar «'+e.title+'»?','Se eliminarán '+e.participants.length+' inscripciones, sus preferencias, exclusiones, sorteo, agenda y '+e.photos.length+' fotos. No podrás deshacerlo desde la aplicación.','Eliminar evento',()=>task(async()=>{await adminCall('deleteEvent',{confirm:true});selectedEvent='';adminView='events';await refreshAdmin();notify('Evento eliminado.')}),true));
+  bindRules(e);
+  bindParticipantPins();
+  loadPhotoTiles(img=>adminCall('photo',{photo:img.dataset.photo}));
+document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>{const a=b.dataset.action;const run=()=>task(async()=>{await adminCall('manage',{action:a,...(a==='undoDraw'?{confirm:true}:{})});await refreshAdmin();notify(a==='undoDraw'?'Sorteo deshecho.':'Cambios guardados.')});if(a==='undoDraw')adminConfirm('¿Deshacer el sorteo?','Se eliminarán todas las asignaciones y las inscripciones quedarán cerradas. Se conservarán los participantes, exclusiones, agenda y fotos. Los invitados que ya consultaron su amigo secreto podrían conocer la asignación anterior.','Deshacer sorteo',run,true);else if(['draw','complete'].includes(a))adminConfirm(a==='draw'?'¿Realizar el sorteo?':'¿Concluir el evento?',a==='draw'?'Las inscripciones quedarán bloqueadas hasta que deshagas el sorteo.':'Ya no se podrá consultar el amigo secreto.',a==='draw'?'Sortear':'Concluir',run);else run()});document.querySelectorAll('[data-remove]').forEach(b=>b.onclick=()=>{adminConfirm('¿Eliminar participante?','Se eliminará su inscripción y sus exclusiones.','Eliminar',()=>task(async()=>{await adminCall('participant',{action:'remove',participant:b.dataset.remove});await refreshAdmin()}),true)});document.querySelectorAll('[data-exclude]').forEach(b=>b.onclick=()=>{const x=e.participants.find(x=>x.id===b.dataset.exclude);modal('<h2>Exclusiones de '+esc(x.name)+'</h2><p>Marca a quienes no puede regalar. La exclusión es direccional.</p><form id="excludeForm" class="stack">'+e.participants.filter(y=>y.id!==x.id).map(y=>'<label><input type="checkbox" name="exclude" value="'+y.id+'" '+(x.excludes.includes(y.id)?'checked':'')+'> '+esc(y.name)+'</label>').join('')+'<button>Guardar exclusiones</button></form>');$('excludeForm').onsubmit=ev=>{ev.preventDefault();const excludes=new FormData(ev.target).getAll('exclude');task(async()=>{await adminCall('participant',{action:'exclude',participant:x.id,excludes});$('modal').close();await refreshAdmin()})}});if($('agendaForm')){function add(a={time:'18:00',description:''}){const row=document.createElement('div');row.className='member';row.innerHTML='<label>Hora<input type="time" name="time" required value="'+esc(a.time)+'"></label><label>Actividad<input name="description" maxlength="300" required value="'+esc(a.description)+'"></label><button class="secondary" type="button">Quitar</button>';row.querySelector('button').onclick=()=>row.remove();$('agendaRows').append(row)}e.agenda.forEach(add);bind('addAgenda',()=>add());$('agendaForm').onsubmit=ev=>{ev.preventDefault();const agenda=[...$('agendaRows').children].map(r=>({time:r.querySelector('[name=time]').value,description:r.querySelector('[name=description]').value}));task(async()=>{await adminCall('manage',{action:'agenda',agenda});await refreshAdmin();notify('Agenda guardada.')})}}if($('photoForm'))$('photoForm').onsubmit=ev=>{ev.preventDefault();const file=ev.target.photo.files[0];task(async()=>{const data=await compressPhoto(file);await adminCall('manage',{action:'photo',data});await refreshAdmin();notify('Foto guardada.')})};}
+function adminRules(e){
+  const rules=e.rules||[];
+  if(e.status==='COMPLETED')return '<div class="card"><h2>El trato secreto 🤫</h2>'+rules.map(r=>'<p>'+esc(r.emoji)+' '+esc(r.text)+'</p>').join('')+'</div>';
+  return '<div class="card"><h2>El trato secreto 🤫</h2><p class="muted">Personaliza los pequeños acuerdos de esta celebración. Elige un emoji para cada regla.</p><form id="rulesForm" class="stack"><div id="ruleRows" class="stack"></div><button type="button" class="secondary" id="addRule">+ Añadir regla</button><button>Guardar reglas</button></form></div>';
+}
+function bindRules(e){
+  if(!$('rulesForm'))return;
+  function add(rule={emoji:'🎁',text:''}){
+    if($('ruleRows').children.length>=20){showError('Puedes configurar hasta 20 reglas.');return;}
+    const row=document.createElement('div');row.className='member';
+    row.innerHTML='<label>Emoji<select name="emoji" aria-label="Emoji de la regla">'+adminData.ruleEmojis.map(emoji=>'<option value="'+esc(emoji)+'" '+(emoji===rule.emoji?'selected':'')+'>'+esc(emoji)+'</option>').join('')+'</select></label><label>Regla<input name="text" required maxlength="200" value="'+esc(rule.text)+'" placeholder="Escribe un pequeño acuerdo"></label><button type="button" class="secondary">Quitar</button>';
+    row.querySelector('button').onclick=()=>row.remove();$('ruleRows').append(row);
+  }
+  (e.rules||[]).forEach(add);bind('addRule',()=>add());
+  $('rulesForm').onsubmit=ev=>{ev.preventDefault();const rules=[...$('ruleRows').children].map(row=>({emoji:row.querySelector('[name=emoji]').value,text:row.querySelector('[name=text]').value}));task(async()=>{await adminCall('manage',{action:'rules',rules});await refreshAdmin();notify('Trato secreto guardado.')})};
+}
+function actionButtons(e){const a=[];if(e.status!=='COMPLETED'){if(e.enabled&&e.status!=='OPEN')a.push(['disable','Ocultar evento']);if(!e.enabled)a.push(['enable','Habilitar evento']);if(e.enabled&&['DRAFT','LOCKED'].includes(e.status))a.push(['open',e.status==='LOCKED'?'Reabrir inscripciones':'Abrir inscripciones']);if(e.status==='OPEN')a.push(['lock','Cerrar inscripciones']);if(e.enabled&&e.status==='LOCKED'&&e.participants.length>=2)a.push(['draw','Realizar sorteo']);if(e.status==='DRAWN')a.push(['undoDraw','Deshacer sorteo…']);if(e.status==='DRAWN'&&e.photos.length&&Date.now()>=Date.parse(e.date))a.push(['complete','Concluir evento'])}return a.map(([k,v])=>'<button'+(k==='undoDraw'?' class="secondary"':'')+' data-action="'+k+'">'+v+'</button>').join('')}
+async function compressPhoto(file){const url=URL.createObjectURL(file);try{const img=new Image();img.src=url;await img.decode();const factor=Math.min(1,1200/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.max(1,Math.round(img.width*factor));c.height=Math.max(1,Math.round(img.height*factor));c.getContext('2d').drawImage(img,0,0,c.width,c.height);return c.toDataURL('image/jpeg',.82)}finally{URL.revokeObjectURL(url)}}
+function pinEye(visible){return '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">'+(visible?'<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/>':'<path d="M3 3l18 18M10.6 5.1A11 11 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-3 3.9M6.4 6.4C3.6 8.5 2 12 2 12s3.5 7 10 7a10 10 0 0 0 4.4-1M10 10a3 3 0 0 0 4 4"/>')+'</svg>';}
+function participantPin(x){return '<div class="participantPin"><span class="muted">Código secreto</span><span class="participantPinValue" aria-live="polite">•••</span><button type="button" class="secondary pinToggle" data-pin-participant="'+esc(x.id)+'" aria-label="Mostrar código secreto de '+esc(x.name)+'" aria-pressed="false" title="Mostrar código secreto">'+pinEye(false)+'</button></div>';}
+function bindParticipantPins(){
+  document.querySelectorAll('[data-pin-participant]').forEach(b=>b.onclick=()=>{
+    if(busy)return;
+    const value=b.parentElement.querySelector('.participantPinValue');
+    const x=adminData.rooms.find(r=>r.id===selectedRoom)?.events.find(e=>e.id===selectedEvent)?.participants.find(p=>p.id===b.dataset.pinParticipant);
+    if(!x)return;
+    function update(visible,pin='•••'){
+      value.textContent=pin;b.innerHTML=pinEye(visible);b.setAttribute('aria-pressed',String(visible));
+      const label=(visible?'Ocultar':'Mostrar')+' código secreto';b.title=label;b.setAttribute('aria-label',label+' de '+x.name);
+    }
+    if(b.getAttribute('aria-pressed')==='true'){update(false);return;}
+    update(true,x.pin);
+  });
+}
+function adminDetail(e){return '<div class="card"><h2>Participantes · '+e.participants.length+'</h2>'+e.participants.map(x=>'<div class="member"><div class="row"><span class="avatar" style="margin:0">'+esc(x.avatar)+'</span><b>'+esc(x.name)+'</b></div>'+participantPin(x)+(['OPEN','LOCKED'].includes(e.status)?'<div class="actions"><button class="secondary" data-exclude="'+x.id+'">Exclusiones ('+x.excludes.length+')</button><button class="danger" data-remove="'+x.id+'">Eliminar</button></div>':'')+'</div>').join('')+'</div><div class="card"><h2>Agenda del encuentro</h2>'+ (e.status==='COMPLETED'?e.agenda.map(a=>'<p>'+esc(a.time)+' · '+esc(a.description)+'</p>').join(''):'<form id="agendaForm" class="stack"><div id="agendaRows"></div><button type="button" class="secondary" id="addAgenda">+ Actividad</button><button>Guardar agenda</button></form>')+'</div>'+ (['OPEN','LOCKED','DRAWN'].includes(e.status)?'<div class="card"><h2>Recuerdos · '+e.photos.length+'</h2><p class="muted">Desde la apertura de inscripciones, puedes guardar hasta 15 fotos de esta celebración.</p><form id="photoForm" class="stack"><input type="file" name="photo" accept="image/*" required><button>Subir foto</button></form></div>':'');}
+</script>
